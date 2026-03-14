@@ -1,5 +1,4 @@
 from selenium.webdriver.common.by import By
-from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 import os
@@ -34,13 +33,6 @@ YIL_BUTON_SELECTORS = [
     (By.XPATH,        "//div[contains(@class,'select-button')]"),
 ]
 
-PERIYOT_SELECT_SELECTORS = [
-    (By.XPATH, "//select[.//option[contains(text(),'Dönem') or contains(text(),'dönem')]]"),
-    (By.CSS_SELECTOR, "select[name*='periyot'], select[id*='periyot']"),
-    (By.CSS_SELECTOR, "select[name*='period'], select[id*='period']"),
-    (By.ID,           "periyotSecimi"),
-]
-
 INDIR_BTN_SELECTORS = [
     (By.XPATH, "//button[contains(text(),'ndir')]"),
     (By.XPATH, "//button[contains(text(),'NDIR')]"),
@@ -54,7 +46,50 @@ FIN_TAB_MENU_SELECTORS = [
     (By.XPATH, "//*[contains(text(),'Finansal Tablo')]"),
     (By.CSS_SELECTOR, "a[href*='finansal-tablo']"),
 ]
+
+# "Sonuç Bulunamadı" hata kutusu ve kapatma butonu
+SONUC_BULUNAMADI_SELECTORS = [
+    (By.XPATH, "//p[contains(text(),'Sonuç Bulunamadı')]"),
+    (By.XPATH, "//p[contains(text(),'Sonuc Bulunamadi')]"),
+    (By.CSS_SELECTOR, "div.MuiBox-root p.text-danger"),
+]
+
+HATA_KAPAT_SELECTORS = [
+    (By.XPATH, "//p[contains(text(),'Sonuç Bulunamadı')]/following-sibling::button"),
+    (By.XPATH, "//div[contains(@class,'css-11ekzkb')]//button"),
+    (By.CSS_SELECTOR, "div.MuiBox-root button.MuiIconButton-root"),
+    (By.CSS_SELECTOR, "button.MuiIconButton-sizeMedium"),
+]
+
 # ─────────────────────────────────────────────────────────────────────────────
+
+# 2025'ten 2009'a kadar sabit yıl listesi (dropdown okumaya gerek yok)
+TUM_YILLAR = list(range(2025, 2008, -1))  # [2025, 2024, ..., 2009]
+
+
+def _sonuc_bulunamadi_mi(driver, kisa_bekleme: int = 3) -> bool:
+    """Ekranda 'Sonuç Bulunamadı' hata kutusu var mı kontrol eder."""
+    try:
+        WebDriverWait(driver, kisa_bekleme).until(
+            EC.visibility_of_element_located(
+                (By.XPATH, "//p[contains(text(),'Sonuç Bulunamadı')]")
+            )
+        )
+        return True
+    except Exception:
+        return False
+
+
+def _hata_kutusunu_kapat(driver, bekleme: int = 5):
+    """'Sonuç Bulunamadı' hata kutusunu köşedeki X ile kapatır."""
+    try:
+        kapat_btn = element_bul(driver, HATA_KAPAT_SELECTORS, bekleme)
+        driver.execute_script("arguments[0].click();", kapat_btn)
+        time.sleep(1)
+        print("     🔴 'Sonuç Bulunamadı' kutusu kapatıldı.")
+    except Exception as e:
+        print(f"     ⚠️  Hata kutusu kapatılamadı: {e}")
+
 
 def finansal_tablolari_indir(driver, sirket_listesi: list, bekleme: int = 15, download_dir: str = "downloads"):
 
@@ -87,48 +122,24 @@ def finansal_tablolari_indir(driver, sirket_listesi: list, bekleme: int = 15, do
             sirket_input.clear()
             time.sleep(0.5)
             sirket_input.send_keys(sirket)
-            time.sleep(2)  # Dropdown'ın yüklenmesini bekle
+            time.sleep(2)
 
             oneri = element_bul(driver, ONERI_SELECTORS, bekleme)
             oneri.click()
             time.sleep(2)
 
-            # ── Yıl dropdown'ını aç ve tüm yılları oku ───────────────────────
-            yil_buton = element_bul(driver, YIL_BUTON_SELECTORS, bekleme)
-            yil_buton.click()
-            time.sleep(1)
+            # ── İÇ LOOP: 2025'ten 2009'a her yıl için dene ───────────────────
+            art_arda_bos = 0  # Arka arkaya "Sonuç Bulunamadı" sayacı
 
-            yil_label_els = driver.find_elements(By.CSS_SELECTOR, "ul.pt-0 li label")
-            mevcut_yillar = sorted(
-                [
-                    lbl.text.strip()
-                    for lbl in yil_label_els
-                    if lbl.text.strip().isdigit()
-                    and 2000 < int(lbl.text.strip()) <= 2025
-                ],
-                key=int,
-                reverse=True,
-            )
-            print(f"  Bulunan yıllar: {mevcut_yillar}")
-
-            # Dropdown'ı kapat
-            driver.find_element(By.TAG_NAME, "body").send_keys(Keys.ESCAPE)
-            time.sleep(0.5)
-
-            if not mevcut_yillar:
-                print(f"  ⚠️  {sirket} için yıl bulunamadı, atlanıyor.")
-                continue
-
-            # ── İÇ LOOP: Her yıl için indir ──────────────────────────────────
-            for yil in mevcut_yillar:
+            for yil in TUM_YILLAR:
                 print(f"  -> Yıl: {yil}")
 
                 # Yıl dropdown'ını aç ve ilgili yıla tıkla
-                # Olası overlay/toast'ı temizle, sonra JS ile scroll + click
                 yil_buton = element_bul(driver, YIL_BUTON_SELECTORS, bekleme)
                 driver.execute_script("arguments[0].scrollIntoView({block:'center'});", yil_buton)
                 time.sleep(0.3)
                 driver.execute_script("arguments[0].click();", yil_buton)
+
                 yil_secim = WebDriverWait(driver, bekleme).until(
                     EC.element_to_be_clickable((
                         By.XPATH,
@@ -139,26 +150,23 @@ def finansal_tablolari_indir(driver, sirket_listesi: list, bekleme: int = 15, do
                 driver.execute_script("arguments[0].click();", yil_secim)
                 time.sleep(1)
 
-                # Periyot: Tüm Dönemler
-                try:
-                    from selenium.webdriver.support.ui import Select
-                    periyot_el = element_bul(driver, PERIYOT_SELECT_SELECTORS, bekleme)
-                    periyot_select = Select(periyot_el)
-                    for opt in periyot_select.options:
-                        if "tüm" in opt.text.lower() or "all" in opt.text.lower():
-                            periyot_select.select_by_visible_text(opt.text)
-                            break
-                    time.sleep(1)
-                except Exception as e:
-                    print(f"     ⚠️  Periyot seçimi başarısız (devam ediliyor): {e}")
-
-                # İNDİR butonuna bas
+                # İNDİR butonuna bas (periyot seçimi gerekmez, default "Tüm Dönemler" zaten seçili)
                 indir_btn = element_bul(driver, INDIR_BTN_SELECTORS, bekleme)
                 indir_btn.click()
 
-                # ZIP inişini bekle
-                time.sleep(20)
-                print(f"     ✅ ZIP indirildi: {sirket} - {yil}")
+                # Kısa bekleme sonrası "Sonuç Bulunamadı" kontrolü
+                if _sonuc_bulunamadi_mi(driver, kisa_bekleme=3):
+                    art_arda_bos += 1
+                    print(f"     ⚠️  {yil} için sonuç bulunamadı (art arda: {art_arda_bos})")
+                    _hata_kutusunu_kapat(driver, bekleme)
+
+                    if art_arda_bos >= 2:
+                        print(f"  🔁 Art arda 2 boş yıl → {sirket} atlanıyor.")
+                        break  # Sıradaki şirkete geç
+                else:
+                    art_arda_bos = 0  # Başarılı indirmede sayacı sıfırla
+                    time.sleep(20)   # ZIP inişini bekle
+                    print(f"     ✅ ZIP indirildi: {sirket} - {yil}")
 
         except Exception as e:
             print(f"\n  ❌ {sirket} için hata: {e}")
